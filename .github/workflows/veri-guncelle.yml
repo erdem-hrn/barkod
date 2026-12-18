@@ -8,8 +8,8 @@ name: Veriyi güncelle
 # Excel depoya KAYDEDİLMEZ; yalnızca data.json ve .excel-hash güncellenir.
 on:
   schedule:
-    # GitHub saatleri UTC'dir: 05:00-15:00 UTC = 08:00-18:00 Türkiye. 1-6 = Pzt-Cmt.
-    - cron: "0 5-15 * * 1-6"
+    # GitHub saatleri UTC'dir: 05:07-15:07 UTC = 08:07-18:07 Türkiye. 1-6 = Pzt-Cmt.
+    - cron: "7 5-15 * * 1-6"
   push:
     paths:
       - "*.[xX][lL][sS][xX]"
