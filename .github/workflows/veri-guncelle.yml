@@ -50,13 +50,35 @@ jobs:
           set -e
           if [ "${{ github.event_name }}" != "push" ] && [ -n "$ONEDRIVE_LINK" ]; then
             echo "Excel OneDrive'dan indiriliyor..."
-            enc=$(printf '%s' "$ONEDRIVE_LINK" | base64 -w0 | tr '+/' '-_' | tr -d '=')
-            curl -sS -L --fail --retry 3 --retry-delay 5 --max-time 120 \
-              -o /tmp/onedrive.xlsx "https://api.onedrive.com/v1.0/shares/u!${enc}/root/content" \
-              || { echo "::error::OneDrive'dan indirilemedi (bağlantı süresi dolmuş veya paylaşım kapatılmış olabilir). Mevcut data.json korundu."; exit 1; }
-            # Geçerli bir .xlsx (ZIP) mi? Giriş sayfası/hata sayfası inmiş olabilir.
-            if [ "$(head -c 2 /tmp/onedrive.xlsx)" != "PK" ]; then
-              echo "::error::İnen dosya Excel değil (giriş sayfası olabilir). Mevcut data.json korundu."; exit 1
+            # Yapıştırmadan kalan boşluk/satır sonu karakterlerini temizle
+            LINK=$(printf '%s' "$ONEDRIVE_LINK" | tr -d '[:space:]')
+            echo "::add-mask::$LINK"
+            echo "Bağlantı sunucusu: $(printf '%s' "$LINK" | sed -E 's#^(https?://[^/]+/[^/]*).*#\1#')"
+            ok=0
+            indir() {  # $1 = adres
+              code=$(curl -sS -L --retry 2 --max-time 120 -o /tmp/onedrive.xlsx -w '%{http_code}' "$1" || echo 000)
+              echo "  -> HTTP $code, ilk baytlar: $(head -c 2 /tmp/onedrive.xlsx 2>/dev/null | tr -dc 'A-Za-z')"
+              [ "$code" = "200" ] && [ "$(head -c 2 /tmp/onedrive.xlsx)" = "PK" ]
+            }
+            echo "Yöntem 1: paylaşım API'si"
+            enc=$(printf '%s' "$LINK" | base64 -w0 | tr '+/' '-_' | tr -d '=')
+            if indir "https://api.onedrive.com/v1.0/shares/u!${enc}/root/content"; then ok=1; fi
+            if [ $ok = 0 ]; then
+              echo "Yöntem 2: bağlantıyı aç ve download=1 ekle"
+              son=$(curl -sS -L --max-time 60 -o /dev/null -w '%{url_effective}' "$LINK" || true)
+              echo "::add-mask::$son"
+              echo "  Yönlenen sunucu: $(printf '%s' "$son" | sed -E 's#^(https?://[^/?]+).*#\1#')"
+              d=$(printf '%s' "$son" | sed -E 's#/redir\?#/download?#; s#/view\.aspx#/download.aspx#')
+              case "$d" in *\?*) d="$d&download=1";; *) d="$d?download=1";; esac
+              if indir "$d"; then ok=1; fi
+            fi
+            if [ $ok = 0 ]; then
+              echo "Yöntem 3: bağlantıya doğrudan download=1"
+              case "$LINK" in *\?*) d="$LINK&download=1";; *) d="$LINK?download=1";; esac
+              if indir "$d"; then ok=1; fi
+            fi
+            if [ $ok = 0 ]; then
+              echo "::error::OneDrive'dan geçerli Excel indirilemedi (bağlantı türü/izni kontrol edin). Mevcut data.json korundu."; exit 1
             fi
             echo "file=/tmp/onedrive.xlsx" >> "$GITHUB_OUTPUT"
           else
