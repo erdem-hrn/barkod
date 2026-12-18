@@ -1,21 +1,38 @@
 name: Veriyi güncelle
 
-# Depoya bir Excel (.xlsx) dosyası yüklenince data.json otomatik üretilir.
-# Dosya adı önemli değil (büyük/küçük harf dahil); birden fazla Excel varsa
-# en son yüklenen kullanılır.
+# Üç yolla çalışır:
+#  1) Zamanlanmış: Pazar hariç her gün, saat başı, 08:00-18:00 (Türkiye saati).
+#     Excel, OneDrive paylaşım bağlantısından (Secret: ONEDRIVE_LINK) indirilir.
+#  2) Elle: Actions sekmesinden "Run workflow" (Zorla çalıştır kutusu ile değişmese de yeniler).
+#  3) Yedek yol: depoya elle bir .xlsx yüklenirse (eski yöntem) o dosya kullanılır.
+# Excel depoya KAYDEDİLMEZ; yalnızca data.json ve .excel-hash güncellenir.
 on:
+  schedule:
+    # GitHub saatleri UTC'dir: 05:00-15:00 UTC = 08:00-18:00 Türkiye. 1-6 = Pzt-Cmt.
+    - cron: "0 5-15 * * 1-6"
   push:
     paths:
       - "*.[xX][lL][sS][xX]"
   workflow_dispatch:
+    inputs:
+      zorla:
+        description: "Excel değişmemiş olsa bile yeniden üret"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
   pages: write
 
+concurrency:
+  group: veri-guncelle
+  cancel-in-progress: false
+
 jobs:
   guncelle:
     runs-on: ubuntu-latest
+    env:
+      ONEDRIVE_LINK: ${{ secrets.ONEDRIVE_LINK }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,33 +44,83 @@ jobs:
 
       - run: pip install openpyxl
 
-      - name: En son yüklenen Excel dosyasını bul
+      - name: Excel'i belirle (OneDrive veya depodaki dosya)
         id: excel
         run: |
-          latest=""; latest_t=0
-          for f in *.[xX][lL][sS][xX]; do
-            [ -e "$f" ] || continue
-            t=$(git log -1 --format=%ct -- "$f")
-            if [ "${t:-0}" -gt "$latest_t" ]; then latest_t=$t; latest="$f"; fi
-          done
-          if [ -z "$latest" ]; then echo "Depoda .xlsx dosyası bulunamadı."; exit 1; fi
-          echo "Kullanılan Excel: $latest"
-          echo "file=$latest" >> "$GITHUB_OUTPUT"
+          set -e
+          if [ "${{ github.event_name }}" != "push" ] && [ -n "$ONEDRIVE_LINK" ]; then
+            echo "Excel OneDrive'dan indiriliyor..."
+            enc=$(printf '%s' "$ONEDRIVE_LINK" | base64 -w0 | tr '+/' '-_' | tr -d '=')
+            curl -sS -L --fail --retry 3 --retry-delay 5 --max-time 120 \
+              -o /tmp/onedrive.xlsx "https://api.onedrive.com/v1.0/shares/u!${enc}/root/content" \
+              || { echo "::error::OneDrive'dan indirilemedi (bağlantı süresi dolmuş veya paylaşım kapatılmış olabilir). Mevcut data.json korundu."; exit 1; }
+            # Geçerli bir .xlsx (ZIP) mi? Giriş sayfası/hata sayfası inmiş olabilir.
+            if [ "$(head -c 2 /tmp/onedrive.xlsx)" != "PK" ]; then
+              echo "::error::İnen dosya Excel değil (giriş sayfası olabilir). Mevcut data.json korundu."; exit 1
+            fi
+            echo "file=/tmp/onedrive.xlsx" >> "$GITHUB_OUTPUT"
+          else
+            latest=""; latest_t=0
+            for f in *.[xX][lL][sS][xX]; do
+              [ -e "$f" ] || continue
+              t=$(git log -1 --format=%ct -- "$f")
+              if [ "${t:-0}" -gt "$latest_t" ]; then latest_t=$t; latest="$f"; fi
+            done
+            if [ -z "$latest" ]; then echo "::error::OneDrive bağlantısı (Secret) tanımlı değil ve depoda .xlsx yok."; exit 1; fi
+            echo "Kullanılan Excel: $latest"
+            echo "file=$latest" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Excel'i data.json'a çevir
+      - name: Değişiklik var mı?
+        id: degisti
         env:
           EXCEL: ${{ steps.excel.outputs.file }}
-        run: python convert.py "$EXCEL" data.json
+          ZORLA: ${{ github.event.inputs.zorla }}
+        run: |
+          yeni=$(sha256sum "$EXCEL" | cut -d' ' -f1)
+          eski=$(cat .excel-hash 2>/dev/null || echo "")
+          echo "hash=$yeni" >> "$GITHUB_OUTPUT"
+          if [ "$yeni" = "$eski" ] && [ "$ZORLA" != "true" ]; then
+            echo "Excel değişmemiş, işlem yapılmadı."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: data.json'u depoya kaydet
+      - name: Excel'i çevir ve kontrol et
+        if: steps.degisti.outputs.changed == 'true'
+        env:
+          EXCEL: ${{ steps.excel.outputs.file }}
+        run: |
+          python convert.py "$EXCEL" /tmp/yeni.json
+          python - <<'PY'
+          import json, os, sys
+          yeni = json.load(open("/tmp/yeni.json", encoding="utf-8"))
+          if yeni["kayit"] < 1:
+              sys.exit("Yeni veride hiç kayıt yok; data.json değiştirilmedi.")
+          eski_kayit = 0
+          if os.path.exists("data.json"):
+              try:
+                  eski_kayit = json.load(open("data.json", encoding="utf-8")).get("kayit", 0)
+              except Exception:
+                  pass
+          if eski_kayit and yeni["kayit"] < eski_kayit * 0.5:
+              sys.exit(f"Kayıt sayısı {eski_kayit} -> {yeni['kayit']} (yarıdan fazla düştü); şüpheli, data.json değiştirilmedi.")
+          PY
+          cp /tmp/yeni.json data.json
+          echo "${{ steps.degisti.outputs.hash }}" > .excel-hash
+
+      - name: Depoya kaydet
+        if: steps.degisti.outputs.changed == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data.json
+          git add data.json .excel-hash
           git diff --cached --quiet || git commit -m "Veri güncellendi"
           git push
 
       - name: Yayını yenile
+        if: steps.degisti.outputs.changed == 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
