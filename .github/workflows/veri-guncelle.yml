@@ -1,15 +1,12 @@
 name: Veriyi güncelle
 
-# Üç yolla çalışır:
-#  1) Zamanlanmış: Pazar hariç her gün, saat başı, 08:00-18:00 (Türkiye saati).
-#     Excel, OneDrive paylaşım bağlantısından (Secret: ONEDRIVE_LINK) indirilir.
-#  2) Elle: Actions sekmesinden "Run workflow" (Zorla çalıştır kutusu ile değişmese de yeniler).
-#  3) Yedek yol: depoya elle bir .xlsx yüklenirse (eski yöntem) o dosya kullanılır.
+# İki yolla çalışır:
+#  1) Elle: Actions sekmesinden "Run workflow". Excel, OneDrive paylaşım bağlantısından
+#     (Secret: ONEDRIVE_LINK) indirilir. "Zorla" kutusu, değişmemiş olsa da yeniler.
+#  2) Yedek yol: depoya elle bir .xlsx yüklenirse o dosya kullanılır.
 # Excel depoya KAYDEDİLMEZ; yalnızca data.json ve .excel-hash güncellenir.
+# (Zamanlı çalışma GitHub tarafından güvenilir tetiklenmediği için kaldırıldı.)
 on:
-  schedule:
-    # GitHub saatleri UTC'dir: 05:07-15:07 UTC = 08:07-18:07 Türkiye. 1-6 = Pzt-Cmt.
-    - cron: "7 5-15 * * 1-6"
   push:
     paths:
       - "*.[xX][lL][sS][xX]"
